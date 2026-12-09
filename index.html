@@ -147,6 +147,10 @@ window.addEventListener('resize',resize);resize();
    rewarded = rewarded video ad (call cb only if the ad finished), midroll = ad between runs. */
 let CG=null,PG=null,playing=false,adMuted=false; /* CG = CrazyGames SDK, PG = Playgama Bridge; set during boot */
 function pgMsg(m){if(PG){try{PG.platform.sendMessage(m)}catch(e){}}}
+const GAME_VERSION='1.2.0';
+try{if(window.bridge)window.bridge.gameVersion=GAME_VERSION}catch(e){}
+/* One adapter for every custom analytics event. */
+function track(n,d){if(PG){try{if(PG.analytics&&typeof PG.analytics.send==='function')PG.analytics.send(n,d)}catch(e){}}}
 const Portal={
   start(kind){if(playing)return;playing=true;
     if(CG){try{CG.game.gameplayStart()}catch(e){}}
@@ -289,7 +293,11 @@ const rgb=a=>`rgb(${a[0]|0},${a[1]|0},${a[2]|0})`;
 function skin(){return SKINS.find(s=>s.id===S.skin)||SKINS[0]}
 function glowCol(s,t){return s.glow==='rainbow'?`hsl(${(t/8)%360},90%,65%)`:s.glow}
 function starChance(){return Math.min(.45+S.up.luck*.06,.8)}
-function captureR(p){return p.orbit+8+S.up.range*3}
+/* Warm-up: the first hops of a run are forgiving (bigger catch ring, slower orbit, closer and centred planets),
+   fading to normal by hop 5. Players were losing most runs on the very first hops. */
+const WARMUP=5;
+function warm(){return R?Math.max(0,1-R.hops/WARMUP):1}
+function captureR(p){return p.orbit+8+S.up.range*3+24*warm()}
 
 function addPlanet(y,prevY){
   const hops=R?R.hops:0;
@@ -299,7 +307,7 @@ function addPlanet(y,prevY){
   const amp=moving?25+Math.random()*35:0;
   const m=orbit+14+amp;
   const PW=Math.min(W,620),x0=(W-PW)/2;
-  const base=x0+m+Math.random()*Math.max(1,PW-2*m);
+  const base=planets.length<=3?W/2+(Math.random()-.5)*PW*.4:x0+m+Math.random()*Math.max(1,PW-2*m);
   planets.push({x:base,base,y,r,orbit,amp,ph:Math.random()*6.28,w:.8+Math.random()*.8,col:COLORS[(Math.random()*COLORS.length)|0],dir:Math.random()<.5?1:-1,hasStar:Math.random()<starChance(),pulse:0});
   if(hops>=6&&prevY!==undefined&&Math.random()<Math.min(.25+hops*.01,.55)){
     const s=(40+Math.random()*50+hops)*(Math.random()<.5?1:-1);
@@ -307,8 +315,8 @@ function addPlanet(y,prevY){
     rocks.push({x:Math.random()*W,y:(y+prevY)/2,r:7+Math.random()*6,vx:s,rot:Math.random()*6,pts});
   }
 }
-function gap(){return 150+Math.random()*60+Math.min((R?R.hops:0)*2,40)}
-function speed(){return 2.3+Math.min(R.hops*.05,2.2)}
+function gap(){const h=R?R.hops:0;return h<WARMUP&&planets.length<=WARMUP?125+Math.random()*30:150+Math.random()*60+Math.min(h*2,40)}
+function speed(){return 2.3-.6*warm()+Math.min(R.hops*.05,2.2)}
 function sector(){return Math.min(Math.floor((R?R.hops:0)/SECTOR_LEN),SECTORS.length-1)}
 
 function reset(){
@@ -383,6 +391,8 @@ function earned(){return Math.floor(R.score/4)+R.stars*3}
 function die(msg){
   if(state!=='play')return;
   state='over';shake=14;burst(player.x,player.y,'#ff6b6b',28,180);sfx.die();Portal.stop('fail');
+  track('run_end',{cause:msg==='Hit an asteroid'?'asteroid':'lost_in_space',hops:R.hops,score:R.score,stars:R.stars,
+    top_combo:R.topCombo,sector:sector()+1,revived:R.revived,duration_sec:Math.round((performance.now()-runStart)/1000),game_version:GAME_VERSION});
   const total=earned()*(R.daily?2:1),delta=total-R.awarded;R.awarded=total;S.dust+=delta;
   const isBest=R.score>S.best;if(isBest)S.best=R.score;save();hud();
   $('final').textContent=R.score;$('deathmsg').textContent=T(msg);
@@ -402,7 +412,7 @@ function revive(){
     if(!p)p=planets.reduce((a,q)=>!a||Math.abs(q.y-(camY+H*.68))<Math.abs(a.y-(camY+H*.68))?q:a,null);
     rocks=rocks.filter(r=>Math.hypot(r.x-p.x,r.y-p.y)>160);
     player.x=p.x;player.y=p.y+p.orbit;orbitOn(p);
-    $('over').hidden=true;state='play';lastT=0;hud();Portal.start('resume');
+    $('over').hidden=true;state='play';lastT=0;hud();Portal.start('resume');track('revive_used',{hops:R.hops});
   });
 }
 
@@ -471,7 +481,7 @@ function draw(t,dt){
   }
   for(const r of rocks){cx.save();cx.translate(r.x,r.y);cx.rotate(r.rot);cx.fillStyle='#8a7f9e';cx.strokeStyle='#ff6b6b';cx.lineWidth=1.5;cx.beginPath();r.pts.forEach((k,i)=>{const a=i/r.pts.length*6.28;cx.lineTo(Math.cos(a)*r.r*k,Math.sin(a)*r.r*k)});cx.closePath();cx.fill();cx.stroke();cx.restore()}
   if(state==='play'&&!player.flying&&player.p){
-    const p=player.p,dx=-Math.sin(player.a)*p.dir,dy=Math.cos(player.a)*p.dir,len=R.hops<5?90:45;
+    const p=player.p,dx=-Math.sin(player.a)*p.dir,dy=Math.cos(player.a)*p.dir,len=R.hops<WARMUP?170:45;
     cx.strokeStyle='rgba(255,194,75,'+(R.hops<5?.5:.25)+')';cx.setLineDash([3,6]);cx.lineWidth=2;
     cx.beginPath();cx.moveTo(player.x,player.y);cx.lineTo(player.x+dx*len,player.y+dy*len);cx.stroke();cx.setLineDash([]);
   }
@@ -532,12 +542,31 @@ function startRun(){
   if(S.lastDaily!==today()){R.daily=true;S.lastDaily=today();toast(T('Daily bonus: double stardust this run'))}
   for(const m of S.missions)if(m.type==='runs'&&!m.done)m.progress++;
   save();checkMissions();
-  state='play';['menu','over','paused','hangar'].forEach(id=>$(id).hidden=true);Portal.start();
+  state='play';['menu','over','paused','hangar'].forEach(id=>$(id).hidden=true);Portal.start();runStart=performance.now();
 }
 function pause(){if(state!=='play')return;state='paused';$('paused').hidden=false;Portal.stop('pause')}
 function resume(){if(state!=='paused')return;audio();state='play';$('paused').hidden=true;lastT=0;Portal.start('resume')}
 
+let runStart=0;
+/* performance_sample: ~30 s windows of visible, unpaused gameplay */
+const perf={f:[],act:0,start:0,last:0};
+function perfTick(ts){
+  if(state==='play'&&!document.hidden){if(perf.last){const d=ts-perf.last;perf.f.push(d);perf.act+=d}perf.last=ts;if(!perf.start)perf.start=ts}
+  else perf.last=0;
+  if(perf.start&&ts-perf.start>=30000){
+    const f=perf.f;
+    if(f.length>=10){
+      const s=f.slice().sort((a,b)=>a-b),fps=f.map(x=>1000/x).sort((a,b)=>a-b),q=(a,p)=>a[Math.min(a.length-1,Math.floor(p*a.length))],o=t=>f.filter(x=>x>t).length;
+      track('performance_sample',{target_fps:60,window_ms:Math.round(ts-perf.start),active_ms:Math.round(perf.act),frame_count:f.length,
+        fps_avg:+(f.length*1000/perf.act).toFixed(1),fps_p10:+q(fps,.1).toFixed(1),frame_time_p50_ms:+q(s,.5).toFixed(1),
+        frame_time_p95_ms:+q(s,.95).toFixed(1),frame_time_p99_ms:+q(s,.99).toFixed(1),frame_time_max_ms:+s[s.length-1].toFixed(1),
+        frames_over_50ms:o(50),frames_over_100ms:o(100),frames_over_250ms:o(250),frames_over_500ms:o(500),frames_over_1000ms:o(1000),game_version:GAME_VERSION});
+    }
+    perf.f=[];perf.act=0;perf.start=ts;
+  }
+}
 function loop(ts){
+  perfTick(ts);
   const dt=lastT?Math.min((ts-lastT)/1000,.05):0;lastT=ts;
   if(state==='play'){time+=dt;update(dt)}
   if(state!=='paused')updateFx(dt);
